@@ -15,6 +15,24 @@ class {{ name }}ServiceProvider extends ModuleServiceProvider
      */
     protected array $dependsOn = [];
 
+    /**
+     * Contracts of {{ name }} and the classes behind them. Use $singletons for shared instances.
+     *
+     * @var array<class-string, class-string>
+     */
+    public array $bindings = [
+        // \{{ namespace }}\Contracts\Example::class => \{{ namespace }}\Services\ExampleService::class,
+    ];
+
+    /**
+     * Listeners of {{ name }}, by event. The module that publishes the event goes into $dependsOn.
+     *
+     * @var array<class-string, list<string>>
+     */
+    protected array $listen = [
+        // \Modules\Catalog\Events\Example::class => [\{{ namespace }}\Listeners\ExampleListener::class],
+    ];
+
     public function register(): void
     {
         parent::register();

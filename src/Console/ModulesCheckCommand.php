@@ -25,7 +25,7 @@ class ModulesCheckCommand extends Command
         {--generate-baseline : Save the current violations as known; later runs report only new ones}
         {--no-baseline : Report every violation, known ones too}';
 
-    protected $description = 'Check that modules use only declared dependencies and the public API of other modules';
+    protected $description = 'Check that modules use only declared dependencies and the public API of other modules, and do not expose their internals';
 
     public function handle(ModuleRegistry $modules, BoundaryChecker $checker, Baseline $baseline): int
     {

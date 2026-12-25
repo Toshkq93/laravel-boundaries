@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Toshkq93\Boundaries;
 
 use Illuminate\Contracts\Foundation\CachesRoutes;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\Str;
@@ -22,6 +23,9 @@ use ReflectionClass;
  *   `api` group and the `api` prefix;
  * - database/migrations;
  * - lang: `__('billing::messages.paid')` and JSON translations.
+ *
+ * Contracts are bound with Laravel's own $bindings and $singletons, listeners
+ * are registered from $listen.
  */
 abstract class ModuleServiceProvider extends ServiceProvider
 {
@@ -42,6 +46,14 @@ abstract class ModuleServiceProvider extends ServiceProvider
     protected ?array $public = null;
 
     /**
+     * Listeners of this module by event: its own events or public events of
+     * the modules in $dependsOn. Nothing is discovered in Listeners/.
+     *
+     * @var array<class-string, list<string>>
+     */
+    protected array $listen = [];
+
+    /**
      * URI prefix of routes/api.php.
      */
     protected string $apiPrefix = 'api';
@@ -55,6 +67,7 @@ abstract class ModuleServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        $this->bootListeners();
         $this->bootRoutes();
         $this->bootMigrations();
         $this->bootTranslations();
@@ -113,6 +126,15 @@ abstract class ModuleServiceProvider extends ServiceProvider
             $name = basename($file, '.php');
 
             $this->mergeConfigFrom($file, $name === $this->moduleAlias() ? $name : $this->moduleAlias().'.'.$name);
+        }
+    }
+
+    protected function bootListeners(): void
+    {
+        foreach ($this->listen as $event => $listeners) {
+            foreach (array_unique($listeners) as $listener) {
+                Event::listen($event, $listener);
+            }
         }
     }
 

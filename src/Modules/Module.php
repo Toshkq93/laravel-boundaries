@@ -49,16 +49,27 @@ final class Module
      */
     public function exposes(string $class, array $default): bool
     {
+        return $this->publicEntry($class, $default) !== null;
+    }
+
+    /**
+     * Entry of the public API that covers a class of this module (Contracts,
+     * Services/Open, Facades/Billing), or null when the class is internal.
+     *
+     * @param  list<string>  $default  public folders of modules that do not set their own
+     */
+    public function publicEntry(string $class, array $default): ?string
+    {
         $relative = substr($class, strlen($this->namespace) + 1);
 
         foreach ($this->provider?->publicApi() ?? $default as $public) {
             $public = trim(str_replace('/', '\\', $public), '\\');
 
             if ($public !== '' && ($relative === $public || str_starts_with($relative, $public.'\\'))) {
-                return true;
+                return str_replace('\\', '/', $public);
             }
         }
 
-        return false;
+        return null;
     }
 }

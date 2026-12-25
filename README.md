@@ -6,7 +6,7 @@
 
 A modular monolith for Laravel whose module boundaries are declared and checked.
 
-Splitting an application into `modules/Billing`, `modules/Catalog` and so on is easy. Keeping `Billing` from reaching into the internals of `Catalog` a year later is not: nothing in Laravel stops it. This package gives every module its own service provider, a list of the modules it may use (`$dependsOn`) and a public API (`Contracts/`, `Events/`, `Data/`). `modules:check` reads your code and fails CI when a module uses another module's internals, a module it did not declare, or when dependencies form a cycle.
+Splitting an application into `modules/Billing`, `modules/Catalog` and so on is easy. Keeping `Billing` from reaching into the internals of `Catalog` a year later is not: nothing in Laravel stops it. This package gives every module its own service provider, a list of the modules it may use (`$dependsOn`) and a public API (`Contracts/`, `Events/`, `Data/`). `modules:check` reads your code and fails CI when a module uses another module's internals, a module it did not declare, exposes its own internals in its public API, or when dependencies form a cycle. `modules:graph` shows how the modules are connected.
 
 ## Requirements
 
@@ -95,11 +95,15 @@ class BillingServiceProvider extends ModuleServiceProvider
      */
     protected array $dependsOn = ['Catalog'];
 
+    public array $bindings = [
+        PaymentGateway::class => StripeGateway::class,
+    ];
+
     public function register(): void
     {
         parent::register();
 
-        $this->app->bind(PaymentGateway::class, StripeGateway::class);
+        //
     }
 
     public function boot(): void
@@ -136,7 +140,7 @@ public function moduleAlias(): string              // config key and translation
     return 'payments';
 }
 
-protected function bootRoutes(): void              // registerConfig(), bootMigrations(), bootTranslations() too
+protected function bootRoutes(): void              // registerConfig(), bootListeners(), bootMigrations(), bootTranslations() too
 {
     Route::middleware(['api', 'auth:sanctum'])->prefix('api/billing')->group($this->modulePath('routes/api.php'));
 }
@@ -155,6 +159,70 @@ Other modules may use only the public folders of a module: `Contracts/`, `Events
 ```php
 protected ?array $public = ['Contracts', 'Events', 'Services/Open', 'Facades/Billing'];
 ```
+
+## Communication between modules
+
+A module talks to another one in two ways: it calls a contract, or it listens to an event. In both cases the module that knows about the other one names it in `$dependsOn`.
+
+### Contracts
+
+Use a contract when a module needs an answer. `Catalog` publishes an interface and the data it returns, and binds its own implementation with Laravel's `$bindings` (or `$singletons` for a shared instance):
+
+```php
+// modules/Catalog/Contracts/ProductCatalog.php
+interface ProductCatalog
+{
+    public function find(int $id): ?ProductData;      // Modules\Catalog\Data\ProductData, not the model
+}
+
+// modules/Catalog/Providers/CatalogServiceProvider.php
+public array $bindings = [
+    ProductCatalog::class => EloquentProductCatalog::class,
+];
+```
+
+`Billing` declares `$dependsOn = ['Catalog']` and asks for the interface:
+
+```php
+class PayForProduct
+{
+    public function __construct(private readonly ProductCatalog $catalog) {}
+}
+```
+
+`$bindings` and `$singletons` are plain Laravel: the application registers them together with the provider.
+
+### Events
+
+Use an event when a module only announces what happened. `Billing` publishes and dispatches it, without knowing who listens:
+
+```php
+// modules/Billing/Events/InvoicePaid.php
+final readonly class InvoicePaid
+{
+    public function __construct(
+        public int $invoiceId,                        // an id or a DTO from Data/, not the Invoice model
+        public string $productName,
+    ) {}
+}
+```
+
+The listening module depends on the publisher and lists its listeners in `$listen`:
+
+```php
+// modules/Shipping/Providers/ShippingServiceProvider.php
+protected array $dependsOn = ['Billing'];
+
+protected array $listen = [
+    InvoicePaid::class => [PrepareParcel::class],     // PrepareParcel::handle(InvoicePaid $event)
+];
+```
+
+Only the classes in `$listen` are registered. Nothing is discovered in `Listeners/`, so the provider shows everything the module reacts to. These are ordinary Laravel events: queued listeners, `Event::fake()` and `event:list` work as usual. `boot()` registers them, so keep the `parent::boot()` call.
+
+### Reliable delivery
+
+If the process dies between the commit and the listeners, an ordinary event is lost. With [toshkq93/laravel-outbox](https://github.com/toshkq93/laravel-outbox) installed, an event that implements its `ShouldBeOutboxed` is stored in the same transaction as your data and delivered afterwards by `outbox:relay`. `$listen` stays the same, and this package does not require the outbox.
 
 ## Generating code into a module
 
@@ -177,11 +245,15 @@ php artisan modules:check
   modules/Billing/Services/InvoiceService.php
      21 internal            Billing uses Modules\Catalog\Models\Product, which is internal to Catalog.
      34 undeclared          Billing uses Modules\Shipping\Contracts\Tracker, but Shipping is not in its $dependsOn.
+
+  modules/Billing/Events/InvoiceSent.php
+     12 leak                InvoiceSent::$invoice exposes Modules\Billing\Models\Invoice, which is internal to Billing.
 ```
 
 | Violation | Meaning |
 |-----------|---------|
 | `internal` | a class outside the public API of another module is used |
+| `leak` | the public API of a module exposes an internal class of the same module |
 | `undeclared` | a module is used that is not in `$dependsOn` |
 | `missing-dependency` | `$dependsOn` names a module that does not exist |
 | `cycle` | modules depend on each other in a circle (`Billing -> Catalog -> Billing`) |
@@ -190,6 +262,25 @@ The command exits with 1 when it finds violations. A class used several times in
 
 ```yaml
 - run: php artisan modules:check --format=github
+```
+
+### Leaks
+
+A module that receives `InvoiceSent` with `public Invoice $invoice` works with the `Invoice` model without ever naming it, so the `internal` rule cannot see it. `leak` reports it on the side of the publisher. It looks at the classes in the public API of a module and at what they show to others:
+
+- types of public and protected properties, promoted ones included;
+- parameter and return types of public and protected methods;
+- `extends` and `implements`.
+
+Private members, method bodies, attributes and PHPDoc are not leaks. Neither are constructor parameters that are not promoted to a visible property: a public service may have internal dependencies injected.
+
+To fix a leak, pass an id or a DTO from `Data/` instead. If the class is meant for other modules, make it public: move it to a public folder or add its folder to the public API. The usual case is an enum in a DTO. The output DTOs of laravel-layers have the enums your model casts to, so keep those enums in `Data/` or add `Enums` to `public`.
+
+To turn the rule off:
+
+```php
+// config/boundaries.php
+'check_leaks' => false,
 ```
 
 ### The application's own code
@@ -216,7 +307,9 @@ Save the violations you already have and fail only on new ones:
 php artisan modules:check --generate-baseline   # writes modules-baseline.json; commit it
 ```
 
-An entry is a class used in a file, without the line number, so editing the file does not bring it back. When you fix a violation, the command tells you that the baseline has entries to remove. `--no-baseline` reports everything.
+An entry is a class used (or exposed, for `leak`) in a file, without the line number, so editing the file does not bring it back. When you fix a violation, the command tells you that the baseline has entries to remove. `--no-baseline` reports everything.
+
+When a new version of the package adds a rule, like `leak` in 0.2.0, the same command saves what the rule finds, and you can fix it later.
 
 ### In your tests
 
@@ -241,6 +334,51 @@ class ArchitectureTest extends TestCase
 - Imports that are not used, and names that appear only in PHPDoc.
 - Links without a class name: class names in strings, another module's tables, config keys, routes and container aliases.
 
+## Dependency graph
+
+```bash
+php artisan modules:graph
+```
+
+```
+  Billing
+    -> Catalog
+         Contracts: ProductCatalog
+         Data: ProductData
+    -> Users  unused: no class of it is used
+
+  Catalog
+    no dependencies
+
+  Shipping
+    -> Billing  undeclared: not in $dependsOn
+         Events: InvoicePaid
+         internal: Models\Invoice
+
+  Users
+    no dependencies
+
+  4 modules, 3 dependencies, 1 unused, 1 undeclared.
+```
+
+The graph compares `$dependsOn` with the code: which modules a module is linked to, and through which part of their public API (`Contracts`, `Events`, `Data` or the entries of `$public`). It points out:
+
+- `unused`: in `$dependsOn`, but no class of that module is used. The link may still be one without a class name, such as a route or a table, so check before you remove it;
+- `undeclared`: used, but not in `$dependsOn`;
+- `missing`: in `$dependsOn`, but there is no such module;
+- cycles. Unlike `modules:check`, undeclared links count here too: declaring them would close the cycle.
+
+The command only shows. It exits with 0 whatever it finds; failing CI is the job of `modules:check`.
+
+| Format | Use |
+|--------|-----|
+| `--format=text` | the default |
+| `--format=mermaid` | paste into a ` ```mermaid ` block in Markdown on GitHub |
+| `--format=dot` | Graphviz: `php artisan modules:graph --format=dot \| dot -Tsvg > modules.svg` |
+| `--format=json` | scripts: `modules`, `dependencies` (`from`, `to`, `status`, `cyclic`, `via`, `internal`) and `cycles` |
+
+In mermaid and dot, unused links are dashed, and undeclared, missing, internal and cyclic ones are red.
+
 ## Automatic registration
 
 Every directory in `modules/` is a module. Its provider, `Modules\{Name}\Providers\{Name}ServiceProvider`, is registered when the application starts. Modules come after the modules they depend on, otherwise by name. Unknown dependencies are ignored at runtime, and a cycle does not stop the application: `modules:list` and `modules:check` are where you see them.
@@ -262,6 +400,7 @@ return [
     'namespace' => 'Modules',                       // modules/Billing → Modules\Billing
     'auto_register' => true,
     'public' => ['Contracts', 'Events', 'Data'],    // public API folders, created by make:module
+    'check_leaks' => true,                          // the public API may not expose internal classes
     'check_app' => false,                           // hold app/ to the public API of the modules
     'exclude' => ['tests', 'Tests'],                // directories modules:check skips
     'baseline' => 'modules-baseline.json',          // known violations
@@ -273,10 +412,6 @@ To keep modules inside `app/`, set `'path' => 'app/Modules'` and `'namespace' =>
 ## Stubs
 
 `php artisan vendor:publish --tag=boundaries-stubs` copies the stubs to `stubs/boundaries/module`: `provider.stub`, `routes-web.stub`, `routes-api.stub`, `config.stub`. `make:module` uses a published stub over its own. Placeholders: `{{ name }}` (`OrderHistory`), `{{ namespace }}` (`Modules\OrderHistory`), `{{ alias }}` (`order_history`), `{{ slug }}` (`order-history`).
-
-## Roadmap
-
-- Communication between modules through events and contracts; dependency graph.
 
 ## Testing
 

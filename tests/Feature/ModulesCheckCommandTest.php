@@ -132,6 +132,20 @@ class ModulesCheckCommandTest extends TestCase
         $this->assertStringContainsString('Models\Product', $output);
     }
 
+    public function test_leaks_are_shown_and_kept_in_the_baseline(): void
+    {
+        $code = "<?php\nnamespace Modules\\Billing\\Events;\nclass Paid { public function __construct(public \\Modules\\Billing\\Models\\Invoice \$invoice) {} }\n";
+        $this->module('Billing', [], ['Events/Paid.php' => $code]);
+
+        [$status, $output] = $this->check();
+        $this->assertSame(1, $status);
+        $this->assertMatchesRegularExpression('/ 3 leak\s+Paid::\$invoice exposes Modules\\\\Billing\\\\Models\\\\Invoice, which is internal to Billing\./', $output);
+
+        $this->check(['--generate-baseline' => true]);
+        $this->assertSame(0, $this->check()[0]);
+        $this->assertSame(1, $this->check(['--no-baseline' => true])[0]);
+    }
+
     public function test_fixed_baseline_entries_are_pointed_out(): void
     {
         $this->brokenModules();

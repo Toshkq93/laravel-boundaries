@@ -5,6 +5,37 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-25
+
+### Upgrading from 0.1.0
+
+`modules:check` and `assertModuleBoundaries()` have a new rule, `leak`, which is on by default. **CI may fail after the update** if the public API of a module exposes its internal classes. To update without fixing everything at once, save what it finds in the baseline and commit the file:
+
+```bash
+php artisan modules:check --generate-baseline
+```
+
+Later runs fail only on new violations. Run `modules:check` before that: the command saves every current violation, not only the leaks. `'check_leaks' => false` in `config/boundaries.php` turns the rule off.
+
+A module provider that already has a `$listen` property must declare it as `protected array $listen` (or `public array`). Its events are now registered by `ModuleServiceProvider`, so remove your own registration of them.
+
+### Added
+
+- `leak` violation: a class in the public API of a module exposes an internal class of the same module in the type of a public or protected property, in a parameter or return type of a public or protected method, or through `extends` or `implements` (`public Invoice $invoice` in an event). Constructor parameters count only when promoted to a public or protected property. Works with the baseline and all output formats.
+- Config `boundaries.check_leaks` (on by default).
+- `$listen` in `ModuleServiceProvider`: listeners of the module by event, registered in `boot()` (`bootListeners()`). Listeners are not discovered. Events that implement `ShouldBeOutboxed` of toshkq93/laravel-outbox work without a dependency on it.
+- `modules:graph --format=text|mermaid|dot|json`: links between the modules from `$dependsOn` and from the code, with the contracts, events and data they go through. Points out unused, undeclared and missing dependencies and cycles. Always exits with 0 when the code can be read.
+- `Module::publicEntry()`: the entry of the public API that covers a class.
+- README: communication between modules through contracts (`$bindings`, `$singletons`) and events.
+
+### Changed
+
+- The provider stub has examples of `$bindings` and `$listen`. Published stubs are not changed.
+
+### Internal
+
+- Collecting references moved from `BoundaryChecker` to `ModuleScanner`, which `modules:check` and `modules:graph` share. The constructor of `BoundaryChecker` and the return type of `ReferenceFinder::find()` changed.
+
 ## [0.1.0] - 2026-12-25
 
 ### Added

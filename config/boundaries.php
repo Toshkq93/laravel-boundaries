@@ -55,10 +55,16 @@ return [
     | the known violations (modules:check --generate-baseline), relative to
     | the application root.
     |
+    | With `check_leaks` on, the public API of a module may not expose the
+    | internal classes of the module in its public and protected signatures
+    | (`public Invoice $invoice` in an event).
+    |
     | With `check_app` on, the application's own code in app/ is checked too:
     | it may use any module, but only its public API.
     |
     */
+
+    'check_leaks' => true,
 
     'check_app' => false,
 

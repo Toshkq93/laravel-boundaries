@@ -8,7 +8,7 @@ final class Violation
 {
     /**
      * @param  string  $module  module that breaks the rule, or "app" for the application (boundaries.check_app)
-     * @param  string  $target  class used, missing module, or the cycle ("Billing -> Catalog -> Billing")
+     * @param  string  $target  class used or exposed, missing module, or the cycle ("Billing -> Catalog -> Billing")
      * @param  string|null  $file  relative to the application root; null when the violation is in $dependsOn
      */
     public function __construct(

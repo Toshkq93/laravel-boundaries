@@ -6,8 +6,13 @@ namespace Toshkq93\Boundaries\Tests\Feature;
 
 use Illuminate\Support\Facades\Schema;
 use Toshkq93\Boundaries\ModuleServiceProvider;
+use Toshkq93\Boundaries\Tests\Fixtures\Modules\Billing\Events\InvoicePaid;
 use Toshkq93\Boundaries\Tests\Fixtures\Modules\Billing\Providers\BillingServiceProvider;
+use Toshkq93\Boundaries\Tests\Fixtures\Modules\Catalog\Contracts\Currencies;
+use Toshkq93\Boundaries\Tests\Fixtures\Modules\Catalog\Contracts\ProductCatalog;
 use Toshkq93\Boundaries\Tests\Fixtures\Modules\Catalog\Providers\CatalogServiceProvider;
+use Toshkq93\Boundaries\Tests\Fixtures\Modules\Catalog\Services\ConfigCurrencies;
+use Toshkq93\Boundaries\Tests\Fixtures\Modules\Catalog\Services\FixedPriceCatalog;
 use Toshkq93\Boundaries\Tests\Fixtures\Modules\Shipping\Providers\ShippingServiceProvider;
 use Toshkq93\Boundaries\Tests\TestCase;
 
@@ -71,5 +76,24 @@ class ModuleServiceProviderTest extends TestCase
     {
         $this->assertSame('Product catalog', __('catalog::messages.title'));
         $this->assertSame('Add to cart (catalog)', __('Add to cart'));
+    }
+
+    public function test_contracts_are_bound_with_the_properties_of_laravel(): void
+    {
+        $catalog = $this->app->make(ProductCatalog::class);
+        $this->assertInstanceOf(FixedPriceCatalog::class, $catalog);
+        $this->assertSame(300, $catalog->price(3));
+        $this->assertNotSame($catalog, $this->app->make(ProductCatalog::class));
+
+        $this->assertInstanceOf(ConfigCurrencies::class, $this->app->make(Currencies::class));
+        $this->assertSame($this->app->make(Currencies::class), $this->app->make(Currencies::class));
+    }
+
+    public function test_only_listed_listeners_are_registered_and_each_of_them_once(): void
+    {
+        $event = new InvoicePaid(1);
+        event($event);
+
+        $this->assertSame(['handle', 'notify'], $event->handledBy);
     }
 }

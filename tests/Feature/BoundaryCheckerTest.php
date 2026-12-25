@@ -245,6 +245,147 @@ class BoundaryCheckerTest extends TestCase
         $this->assertSame([], $this->check());
     }
 
+    #[DataProvider('leaks')]
+    public function test_the_public_api_may_not_expose_internal_classes(string $declaration): void
+    {
+        $this->module('Billing', [], [
+            'Events/Paid.php' => "<?php\nnamespace Modules\\Billing\\Events;\nuse Modules\\Billing\\Models\\Invoice;\n{$declaration}\n",
+        ]);
+
+        $this->assertSame(['leak modules/Billing/Events/Paid.php:4 Modules\Billing\Models\Invoice'], $this->check());
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function leaks(): array
+    {
+        return [
+            'public property' => ['class Paid { public Invoice $invoice; }'],
+            'protected property' => ['class Paid { protected ?Invoice $invoice; }'],
+            'property without visibility' => ['class Paid { readonly Invoice $invoice; }'],
+            'promoted property' => ['class Paid { public function __construct(public readonly Invoice $invoice) {} }'],
+            'promoted readonly property' => ['class Paid { public function __construct(readonly Invoice $invoice) {} }'],
+            'promoted property of a private constructor' => ['class Paid { private function __construct(public Invoice $invoice) {} }'],
+            'parameter' => ['class Paid { public static function from(Invoice $invoice): self {} }'],
+            'return type' => ['class Paid { function invoice(): Invoice|int|null {} }'],
+            'interface method' => ['interface Paid { public function find(int $id): ?Invoice; }'],
+            'trait method' => ['trait Paid { protected function invoice(): Invoice {} }'],
+            'extends' => ['class Paid extends Invoice {}'],
+            'interface extends' => ['interface Paid extends \Countable, Invoice {}'],
+            'implements' => ['class Paid implements Invoice {}'],
+            'enum implements' => ['enum Paid implements Invoice {}'],
+        ];
+    }
+
+    #[DataProvider('hidden')]
+    public function test_internals_that_are_not_in_a_visible_signature_are_no_leak(string $declaration): void
+    {
+        $this->module('Billing', [], [
+            'Events/Paid.php' => "<?php\nnamespace Modules\\Billing\\Events;\nuse Modules\\Billing\\Models\\Invoice;\n{$declaration}\n",
+        ]);
+
+        $this->assertSame([], $this->check());
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function hidden(): array
+    {
+        return [
+            'private property' => ['class Paid { private Invoice $invoice; }'],
+            'private promoted property' => ['class Paid { public function __construct(private readonly Invoice $invoice) {} }'],
+            'constructor parameter' => ['class Paid { public function __construct(Invoice $invoice) {} }'],
+            'private method' => ['class Paid { private function invoice(Invoice $invoice): Invoice {} }'],
+            'method body' => ['class Paid { public function total(): int { return Invoice::query()->sum("total"); } }'],
+            'closure' => ['class Paid { public function f(): \Closure { return fn (Invoice $i): Invoice => $i; } }'],
+            'anonymous class' => ['class Paid { public function f(): object { return new class { public Invoice $i; }; } }'],
+            'attribute' => ['#[Invoice] class Paid { #[Invoice] public int $id; }'],
+        ];
+    }
+
+    public function test_only_the_public_api_is_checked_for_leaks_and_public_classes_do_not_leak(): void
+    {
+        $files = [
+            'Services/Invoices.php' => "<?php\nnamespace Modules\\Billing\\Services;\nclass Invoices { public \\Modules\\Billing\\Models\\Invoice \$invoice; }",
+            'Contracts/Payments.php' => <<<'PHP'
+                <?php
+                namespace Modules\Billing\Contracts;
+                interface Payments
+                {
+                    public function pay(\Modules\Billing\Data\PaymentData $data): static;
+                    public function last(): self;
+                    public function status(): \Modules\Billing\Enums\Status;
+                }
+                PHP,
+        ];
+        $this->module('Billing', [], $files);
+        $this->assertSame(['leak modules/Billing/Contracts/Payments.php:7 Modules\Billing\Enums\Status'], $this->check());
+
+        config()->set('boundaries.public', ['Contracts', 'Data', 'Enums']);
+        $this->assertSame([], $this->check());
+
+        config()->set('boundaries.public', ['Contracts', 'Data', 'Enums', 'Services/Invoices']);
+        $this->assertSame(['leak modules/Billing/Services/Invoices.php:3 Modules\Billing\Models\Invoice'], $this->check());
+
+        config()->set('boundaries.check_leaks', false);
+        $this->assertSame([], $this->check());
+    }
+
+    public function test_leaks_use_the_public_api_of_the_module(): void
+    {
+        $this->module('Billing', [], [
+            'Services/Open/Invoices.php' => "<?php\nnamespace Modules\\Billing\\Services\\Open;\nclass Invoices { public \\Modules\\Billing\\Data\\InvoiceData \$invoice; }",
+            'Events/Paid.php' => "<?php\nnamespace Modules\\Billing\\Events;\nclass Paid { public \\Modules\\Billing\\Models\\Invoice \$invoice; }",
+        ], public: ['Services/Open']);
+
+        $this->assertSame(['leak modules/Billing/Services/Open/Invoices.php:3 Modules\Billing\Data\InvoiceData'], $this->check());
+    }
+
+    public function test_a_foreign_internal_class_in_the_public_api_is_internal_not_a_leak(): void
+    {
+        $this->module('Catalog');
+        $this->module('Billing', ['Catalog'], [
+            'Events/Paid.php' => "<?php\nnamespace Modules\\Billing\\Events;\nclass Paid { public \\Modules\\Catalog\\Models\\Product \$p; }",
+        ]);
+
+        $this->assertSame(['internal modules/Billing/Events/Paid.php:3 Modules\Catalog\Models\Product'], $this->check());
+    }
+
+    /** Shape of what make:layers of toshkq93/laravel-layers generates. */
+    public function test_output_dtos_of_laravel_layers_do_not_leak(): void
+    {
+        $this->module('Billing', [], ['Data/Output/InvoiceData.php' => <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace Modules\Billing\Data\Output;
+
+            use Carbon\CarbonInterface;
+            use Spatie\LaravelData\Attributes\MapName;
+            use Spatie\LaravelData\Mappers\SnakeCaseMapper;
+            use Spatie\LaravelData\Optional;
+            use Toshkq93\LaravelLayers\Data\OutputData;
+
+            #[MapName(SnakeCaseMapper::class)]
+            class InvoiceData extends OutputData
+            {
+                public int $id;
+
+                public ?CarbonInterface $paidAt;
+
+                /** @var array<array-key, mixed>|null */
+                public ?array $meta;
+
+                public CustomerData|Optional|null $customer;
+            }
+            PHP]);
+
+        $this->assertSame([], $this->check());
+    }
+
     public function test_a_file_with_a_syntax_error_stops_the_check(): void
     {
         $this->module('Billing', [], ['Broken.php' => '<?php class {']);
