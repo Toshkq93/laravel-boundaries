@@ -6,4 +6,6 @@ parameters:
     paths:
         - src
         - config
+        # Uses the public trait, which PHPStan analyses only where it is used.
+        - tests/Feature/AssertsModuleBoundariesTest.php
     tmpDir: build/phpstan

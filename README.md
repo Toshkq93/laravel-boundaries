@@ -4,11 +4,9 @@
 [![Latest Version](https://img.shields.io/packagist/v/toshkq93/laravel-boundaries.svg)](https://packagist.org/packages/toshkq93/laravel-boundaries)
 [![License](https://img.shields.io/packagist/l/toshkq93/laravel-boundaries.svg)](LICENSE)
 
-A modular monolith for Laravel whose module boundaries are declared, and (soon) checked.
+A modular monolith for Laravel whose module boundaries are declared and checked.
 
-Splitting an application into `modules/Billing`, `modules/Catalog` and so on is easy. Keeping `Billing` from reaching into the internals of `Catalog` a year later is not: nothing in Laravel stops it. This package gives every module its own service provider, a list of the modules it may use (`$dependsOn`) and a public API (`Contracts/`, `Events/`, `Data/`). The next releases add `modules:check`, which reads your code and fails CI when a module uses another module's internals, a module it did not declare, or a dependency cycle.
-
-> **Status:** early development. This release covers the module skeleton: `make:module`, module service providers, automatic registration and `modules:list`. Boundary checks come next (see [Roadmap](#roadmap)).
+Splitting an application into `modules/Billing`, `modules/Catalog` and so on is easy. Keeping `Billing` from reaching into the internals of `Catalog` a year later is not: nothing in Laravel stops it. This package gives every module its own service provider, a list of the modules it may use (`$dependsOn`) and a public API (`Contracts/`, `Events/`, `Data/`). `modules:check` reads your code and fails CI when a module uses another module's internals, a module it did not declare, or when dependencies form a cycle.
 
 ## Requirements
 
@@ -148,7 +146,100 @@ The module root is the parent of the directory the provider lives in (`modules/B
 
 ### Dependencies
 
-`$dependsOn` lists the modules this module uses. Today it decides the registration order and shows in `modules:list`. With `modules:check` (next releases) it becomes the rule: using a module that is not declared, or anything outside its public folders, is a violation, and so is a cycle.
+`$dependsOn` lists the modules this module uses. It decides the registration order, shows in `modules:list`, and is the rule `modules:check` enforces.
+
+### Public API
+
+Other modules may use only the public folders of a module: `Contracts/`, `Events/` and `Data/` (`public` in the config). A module can set its own list, of folders or single classes. It replaces the default one:
+
+```php
+protected ?array $public = ['Contracts', 'Events', 'Services/Open', 'Facades/Billing'];
+```
+
+## Generating code into a module
+
+[toshkq93/laravel-layers](https://github.com/toshkq93/laravel-layers) 1.3+ generates an API from a model straight into a module, with only the output DTOs in the public `Data/`:
+
+```bash
+php artisan make:layers Invoice --all --module=Billing
+```
+
+## Checking the boundaries
+
+```bash
+php artisan modules:check
+```
+
+```
+  Module dependencies
+        missing-dependency  Shipping depends on Warehouse, which does not exist.
+
+  modules/Billing/Services/InvoiceService.php
+     21 internal            Billing uses Modules\Catalog\Models\Product, which is internal to Catalog.
+     34 undeclared          Billing uses Modules\Shipping\Contracts\Tracker, but Shipping is not in its $dependsOn.
+```
+
+| Violation | Meaning |
+|-----------|---------|
+| `internal` | a class outside the public API of another module is used |
+| `undeclared` | a module is used that is not in `$dependsOn` |
+| `missing-dependency` | `$dependsOn` names a module that does not exist |
+| `cycle` | modules depend on each other in a circle (`Billing -> Catalog -> Billing`) |
+
+The command exits with 1 when it finds violations. A class used several times in a file is reported once, at its first use. `--format=json` is for scripts, `--format=github` shows violations as annotations in a pull request:
+
+```yaml
+- run: php artisan modules:check --format=github
+```
+
+### The application's own code
+
+By default only the modules are checked, and `app/` may use anything in them. To hold it to the public API as well, turn on `check_app`:
+
+```php
+// config/boundaries.php
+'check_app' => true,
+```
+
+```
+  app/Http/Controllers/ShopController.php
+     18 internal            The application uses Modules\Catalog\Models\Product, which is internal to Catalog.
+```
+
+`app/` declares no dependencies: it may use every module, but only its public API. Modules kept in `app/Modules` are still checked as modules. In the JSON output and the baseline the `module` of these violations is `app`.
+
+### Existing applications
+
+Save the violations you already have and fail only on new ones:
+
+```bash
+php artisan modules:check --generate-baseline   # writes modules-baseline.json; commit it
+```
+
+An entry is a class used in a file, without the line number, so editing the file does not bring it back. When you fix a violation, the command tells you that the baseline has entries to remove. `--no-baseline` reports everything.
+
+### In your tests
+
+```php
+use Toshkq93\Boundaries\Testing\AssertsModuleBoundaries;
+
+class ArchitectureTest extends TestCase
+{
+    use AssertsModuleBoundaries;
+
+    public function test_modules_respect_their_boundaries(): void
+    {
+        $this->assertModuleBoundaries();        // assertModuleBoundaries(baseline: false) ignores the baseline
+    }
+}
+```
+
+### What is not checked
+
+- `app/`, unless `check_app` is on, and other code outside the modules: `routes/`, `database/`, `config/`, `tests/`.
+- The `tests` directories of modules and `app/` (`exclude` in the config), Blade views, `vendor` and `node_modules`.
+- Imports that are not used, and names that appear only in PHPDoc.
+- Links without a class name: class names in strings, another module's tables, config keys, routes and container aliases.
 
 ## Automatic registration
 
@@ -171,6 +262,9 @@ return [
     'namespace' => 'Modules',                       // modules/Billing → Modules\Billing
     'auto_register' => true,
     'public' => ['Contracts', 'Events', 'Data'],    // public API folders, created by make:module
+    'check_app' => false,                           // hold app/ to the public API of the modules
+    'exclude' => ['tests', 'Tests'],                // directories modules:check skips
+    'baseline' => 'modules-baseline.json',          // known violations
 ];
 ```
 
@@ -182,12 +276,7 @@ To keep modules inside `app/`, set `'path' => 'app/Modules'` and `'namespace' =>
 
 ## Roadmap
 
-1. Module skeleton: `make:module`, module service provider, automatic registration, `modules:list`. **This release.**
-2. Module manifest: public folders and dependencies per module.
-3. `modules:check`: static analysis of references between modules (internals, undeclared dependencies, cycles) with CI-friendly output.
-4. A test assertion (`assertModuleBoundaries()`) and a baseline for existing violations.
-5. Integration with [toshkq93/laravel-layers](https://github.com/toshkq93/laravel-layers): `make:layers Invoice --module=Billing`.
-6. Communication between modules through events and contracts; dependency graph.
+- Communication between modules through events and contracts; dependency graph.
 
 ## Testing
 

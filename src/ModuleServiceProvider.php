@@ -33,6 +33,15 @@ abstract class ModuleServiceProvider extends ServiceProvider
     protected array $dependsOn = [];
 
     /**
+     * Public API of this module: folders (Contracts, Services/Public) or
+     * single classes (Facades/Billing) other modules may use. null uses
+     * `boundaries.public` of the config.
+     *
+     * @var list<string>|null
+     */
+    protected ?array $public = null;
+
+    /**
      * URI prefix of routes/api.php.
      */
     protected string $apiPrefix = 'api';
@@ -57,6 +66,14 @@ abstract class ModuleServiceProvider extends ServiceProvider
     public function dependsOn(): array
     {
         return array_values(array_unique($this->dependsOn));
+    }
+
+    /**
+     * @return list<string>|null
+     */
+    public function publicApi(): ?array
+    {
+        return $this->public;
     }
 
     /**

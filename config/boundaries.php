@@ -38,10 +38,32 @@ return [
     |--------------------------------------------------------------------------
     |
     | Folders of a module that other modules may use. Everything else is
-    | internal to the module. make:module creates these folders.
+    | internal to the module. make:module creates these folders. A module can
+    | set its own list in its service provider ($public).
     |
     */
 
     'public' => ['Contracts', 'Events', 'Data'],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Boundary check
+    |--------------------------------------------------------------------------
+    |
+    | modules:check skips the `exclude` directories of every module: tests may
+    | use factories and models of other modules. `baseline` is the file with
+    | the known violations (modules:check --generate-baseline), relative to
+    | the application root.
+    |
+    | With `check_app` on, the application's own code in app/ is checked too:
+    | it may use any module, but only its public API.
+    |
+    */
+
+    'check_app' => false,
+
+    'exclude' => ['tests', 'Tests'],
+
+    'baseline' => 'modules-baseline.json',
 
 ];

@@ -41,4 +41,24 @@ final class Module
     {
         return $this->provider?->dependsOn() ?? [];
     }
+
+    /**
+     * Whether other modules may use a class of this module.
+     *
+     * @param  list<string>  $default  public folders of modules that do not set their own
+     */
+    public function exposes(string $class, array $default): bool
+    {
+        $relative = substr($class, strlen($this->namespace) + 1);
+
+        foreach ($this->provider?->publicApi() ?? $default as $public) {
+            $public = trim(str_replace('/', '\\', $public), '\\');
+
+            if ($public !== '' && ($relative === $public || str_starts_with($relative, $public.'\\'))) {
+                return true;
+            }
+        }
+
+        return false;
+    }
 }

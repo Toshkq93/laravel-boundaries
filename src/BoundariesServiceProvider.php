@@ -7,6 +7,7 @@ namespace Toshkq93\Boundaries;
 use Illuminate\Contracts\Config\Repository as Config;
 use Illuminate\Support\ServiceProvider;
 use Toshkq93\Boundaries\Console\MakeModuleCommand;
+use Toshkq93\Boundaries\Console\ModulesCheckCommand;
 use Toshkq93\Boundaries\Console\ModulesListCommand;
 use Toshkq93\Boundaries\Modules\ModuleRegistry;
 
@@ -31,6 +32,7 @@ class BoundariesServiceProvider extends ServiceProvider
 
         $this->commands([
             MakeModuleCommand::class,
+            ModulesCheckCommand::class,
             ModulesListCommand::class,
         ]);
 
